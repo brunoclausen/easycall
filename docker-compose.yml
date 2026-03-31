@@ -1,0 +1,15 @@
+services:
+  satellite:
+    image: ghcr.io/rhasspy/wyoming-satellite:latest
+    container_name: easycall-satellite
+    network_mode: host
+    devices:
+      - /dev/snd
+    command: >
+      --name "EasyCall"
+      --uri tcp://0.0.0.0:10700
+      --mic-command "arecord -D plughw:Speakerphone -r 16000 -c 1 -f S16_LE -t raw -q"
+      --snd-command "aplay -D plughw:Speakerphone -r 22050 -c 1 -f S16_LE -t raw -q"
+      --mic-auto-gain 5
+      --mic-noise-suppression 2
+    restart: unless-stopped
