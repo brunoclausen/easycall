@@ -135,6 +135,10 @@ jeg lavede så du kan springe dem over.
 [MODS.md](MODS.md) har ideer til at tage det videre: knap-remapping, long-press,
 hardware LED-hack, DTMF, audio-profiler og walkie-talkie mode.
 
+## English version
+
+Looking for the English version? See [easycall-en](https://github.com/zerored94/easycall-en).
+
 ## Licens
 
 MIT
