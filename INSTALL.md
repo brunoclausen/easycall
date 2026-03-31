@@ -7,14 +7,13 @@ på en Raspberry Pi med Asterisk PBX.
 
 - Raspberry Pi (testet på RPi5 med Debian/aarch64)
 - Asterisk PBX med PJSIP (testet med certified-22.8-cert1)
-- baresip SIP-klient registreret som en PJSIP-endpoint
 - Logitech EasyCall Speakerphone + VoIP USB Dual RF Receiver
 - Python 3
 
 ### Nødvendige pakker
 
 ```bash
-sudo apt install alsa-utils sox evtest usbhid-dump
+sudo apt install alsa-utils sox evtest usbhid-dump baresip
 ```
 
 ## Trin 1: Tilslut USB-enheder
@@ -147,7 +146,300 @@ sudo /usr/sbin/asterisk -rx "console list devices"
 sudo usermod -aG audio asterisk
 ```
 
-## Trin 5: HID-knapper — fra nul til fungerende
+## Trin 5: baresip — headless SIP-klient
+
+baresip er den SIP-softphone der registrerer sig som extension 1007 på Asterisk
+og håndterer selve lyden (mikrofon + højttaler) via ALSA. EasyCall-knapperne
+styrer baresip via `ctrl_tcp`-modulet.
+
+### Hvorfor baresip?
+
+- Headless — kører som daemon uden GUI
+- ALSA-support — bruger EasyCall direkte via `plughw:2,0`
+- ctrl_tcp — fjernbetjening via TCP socket (JSON-netstring protocol)
+- Letvægt — bruger <10MB RAM på RPi
+
+### Installer baresip
+
+```bash
+sudo apt install baresip
+# Installerer: baresip-core, baresip-ffmpeg, codecs, m.m.
+# Version: 1.1.0-3 (Debian Trixie)
+```
+
+### PJSIP endpoint i Asterisk
+
+Først skal der oprettes en PJSIP-endpoint til baresip. Tilføj til
+`/etc/asterisk/pjsip_custom_users.conf` (eller den fil du bruger til endpoints):
+
+```ini
+[1007]
+type=endpoint
+context=internal
+transport=transport-udp
+auth=auth1007
+aors=1007
+callerid="RPi3 Phone" <1007>
+disallow=all
+allow=alaw,ulaw,g722,opus
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+deny=0.0.0.0/0.0.0.0
+permit=192.168.1.0/24
+
+[auth1007]
+type=auth
+auth_type=userpass
+username=1007
+password=DIN_SIKRE_PASSWORD
+
+[1007]
+type=aor
+max_contacts=5
+remove_existing=yes
+qualify_frequency=60
+```
+
+Genindlæs:
+
+```bash
+sudo /usr/sbin/asterisk -rx "pjsip reload"
+```
+
+### Konfigurer baresip
+
+Opret config-mappe og filer:
+
+```bash
+sudo mkdir -p /etc/baresip
+```
+
+**`/etc/baresip/accounts`** — SIP-konto:
+
+```
+<sip:1007@192.168.1.2>;auth_pass=DIN_SIKRE_PASSWORD;regint=60;outbound=sip:192.168.1.2:5060;
+```
+
+**`/etc/baresip/config`** — hovedkonfiguration:
+
+```ini
+# SIP — brug port 5090 så den ikke konflikter med Asterisk på 5060
+sip_listen              0.0.0.0:5090
+
+# Lyd — EasyCall Speakerphone (ALSA card 2)
+audio_player            alsa,plughw:2,0
+audio_source            alsa,plughw:2,0
+audio_alert             alsa,plughw:Speakerphone
+
+# Module path
+module_path             /usr/lib/baresip/modules
+
+# Modules
+module                  alsa.so
+module                  g711.so
+module                  opus.so
+module                  srtp.so
+module                  account.so
+module                  ctrl_tcp.so
+module                  menu.so
+module                  aufile.so
+
+# ctrl_tcp — lytter kun på localhost, port 4444
+# EasyCall-daemon bruger denne til at sende /accept og /hangup
+ctrl_tcp_listen         127.0.0.1:4444
+
+# Ringetone (afspilles via audio_alert device)
+ring_tone               /usr/share/baresip/ring.wav
+```
+
+**Vigtige valg i konfigurationen:**
+
+| Indstilling | Værdi | Hvorfor |
+|-------------|-------|---------|
+| `sip_listen 0.0.0.0:5090` | Port 5090 | Undgå konflikt med Asterisk (5060) |
+| `audio_player alsa,plughw:2,0` | Card 2 | EasyCall speakerphone |
+| `audio_source alsa,plughw:2,0` | Card 2 | EasyCall mikrofon |
+| `ctrl_tcp_listen 127.0.0.1:4444` | Localhost only | Sikkerhed — kun lokal adgang |
+| `module alsa.so` | ALSA driver | Direkte hardware-adgang, ingen PulseAudio |
+| `module ctrl_tcp.so` | TCP kontrol | Tillader easycall.py at styre opkald |
+| `module g711.so` + `opus.so` | Codecs | Standard VoIP codecs |
+
+### Installer som systemd service
+
+```bash
+sudo tee /etc/systemd/system/baresip.service << 'EOF'
+[Unit]
+Description=Baresip SIP klient (EasyCall 1007)
+After=network.target asterisk.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/baresip -f /etc/baresip
+Restart=always
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable baresip
+sudo systemctl start baresip
+```
+
+**Bemærk:** baresip kører som root fordi den skal have adgang til ALSA-enhederne.
+Alternativt kan du køre den som en dedikeret bruger i `audio`-gruppen.
+
+### Verificer registrering
+
+```bash
+# Check at baresip kører
+systemctl status baresip
+
+# Check at endpoint er registreret i Asterisk
+sudo /usr/sbin/asterisk -rx "pjsip show endpoint 1007"
+# Skal vise: Contact status "Avail"
+
+# Test ctrl_tcp forbindelse
+echo '{"command":"reginfo","params":""}' | nc -q1 127.0.0.1 4444
+```
+
+### Problemer vi stødte ind i (og løsninger)
+
+#### Problem 1: baresip kunne ikke åbne ALSA-device
+
+Første forsøg med `audio_player alsa,default` gav fejlen:
+
+```
+alsa: could not open default (No such file or directory)
+```
+
+**Årsag:** baresip kørte som root, men `/etc/asound.conf` pegede på card 2 som
+endnu ikke var tilgængelig ved boot (USB-enheder initialiseres sent).
+
+**Løsning:** Brug eksplicit device-navn i stedet for `default`:
+
+```ini
+audio_player            alsa,plughw:2,0
+audio_source            alsa,plughw:2,0
+```
+
+`plughw` (i stedet for `hw`) giver automatisk sample rate conversion, så baresip
+ikke fejler hvis den beder om en rate som enheden ikke understøtter direkte.
+
+#### Problem 2: SIP-registrering fejlede
+
+baresip startede men registrerede sig aldrig hos Asterisk:
+
+```
+ua: SIP register failed: 401 Unauthorized
+```
+
+**Årsag:** Password i `/etc/baresip/accounts` matchede ikke `auth_type=userpass`
+i Asterisks `pjsip_custom_users.conf`. Formatet i baresip accounts-filen er
+specielt — password angives som URI-parameter:
+
+```
+<sip:1007@192.168.1.2>;auth_pass=PASSWORD;regint=60;outbound=sip:192.168.1.2:5060;
+```
+
+**Løsning:** Sørg for at `auth_pass` i baresip matcher `password` i Asterisks
+`[auth1007]`-sektion. Semikolon-separerede parametre, ingen mellemrum.
+
+#### Problem 3: Port-konflikt med Asterisk
+
+baresip default SIP-port er 5060 — samme som Asterisk:
+
+```
+sip: bind: Address already in use
+```
+
+**Løsning:** Sæt baresip til en anden port i config:
+
+```ini
+sip_listen              0.0.0.0:5090
+```
+
+Og tilføj `outbound=sip:192.168.1.2:5060` i accounts-filen så baresip
+registrerer sig mod Asterisks rigtige port.
+
+#### Problem 4: Ingen lyd efter answer — RTP timeout
+
+Opkald blev besvaret men der var ingen lyd i nogen retning. Asterisk loggede:
+
+```
+WARNING: Attempt to send RTP to 0.0.0.0 but no destination
+```
+
+**Årsag:** `direct_media=yes` i PJSIP-endpointet. Asterisk forsøgte at sende
+RTP direkte mellem endpoints, men baresip og den anden telefon var begge bag
+NAT/localhost.
+
+**Løsning:** Sæt `direct_media=no` i PJSIP-endpointet:
+
+```ini
+[1007]
+type=endpoint
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+```
+
+#### Problem 5: ctrl_tcp ikke tilgængelig
+
+easycall.py kunne ikke forbinde til baresip:
+
+```
+[baresip] Ikke tilgaengelig (Connection refused)
+```
+
+**Årsag:** `ctrl_tcp.so` modulet var ikke loadet. Det skal eksplicit angives i config:
+
+```ini
+module                  ctrl_tcp.so
+ctrl_tcp_listen         127.0.0.1:4444
+```
+
+**Vigtigt:** `ctrl_tcp_listen` linjen skal stå *efter* module-linjerne i config.
+Rækkefølgen betyder noget i baresip config.
+
+### Sådan kommunikerer easycall.py med baresip
+
+`ctrl_tcp`-modulet bruger JSON over **netstring**-protokollen (længde:data,):
+
+```python
+import socket, json
+
+def baresip_cmd(cmd):
+    s = socket.create_connection(("127.0.0.1", 4444), timeout=1.5)
+    payload = json.dumps({"command": cmd, "params": ""}).encode()
+    # Netstring format: "længde:payload,"
+    ns = str(len(payload)).encode() + b":" + payload + b","
+    s.sendall(ns)
+    resp = s.recv(4096)
+    s.close()
+    return resp
+
+# Besvar opkald
+baresip_cmd("accept")
+
+# Læg på
+baresip_cmd("hangup")
+```
+
+Kommandoer som easycall-daemon bruger:
+
+| Kommando | Handling |
+|----------|----------|
+| `accept` | Besvar indgående opkald |
+| `hangup` | Afslut aktivt opkald |
+| `reginfo` | Vis registreringsstatus |
+
+## Trin 6: HID-knapper — fra nul til fungerende
 
 ### Problemet
 
@@ -158,7 +450,7 @@ og der er ingen out-of-the-box VoIP-knap support.
 
 Udfordringen: Find ud af hvad knapperne sender, og map dem til Asterisk-handlinger.
 
-### Trin 5a: Identificer USB HID-enheden
+### Trin 6a: Identificer USB HID-enheden
 
 ```bash
 lsusb | grep Logitech
@@ -176,7 +468,7 @@ Receiveren har to HID-interfaces:
 - Interface 0 (`3/1/1`): Keyboard/Telephony — her kommer call-knapperne
 - Interface 1 (`3/1/2`): Mouse/Consumer — her kommer volume-knapperne
 
-### Trin 5b: Aflæs rå HID-data
+### Trin 6b: Aflæs rå HID-data
 
 Installer `usbhid-dump` (fra pakken `usbutils` eller separat):
 
@@ -209,7 +501,7 @@ Tryk på hver knap og noter output. Hver knap sender en 5-byte HID report:
 003:003:001:STREAM             03 00 00 00 00   ← Release
 ```
 
-### Trin 5c: Forstå HID-protokollen
+### Trin 6c: Forstå HID-protokollen
 
 Report-formatet er:
 
@@ -231,7 +523,7 @@ Komplet knap-mapping:
 | `03 38 10 00 00` | Telephony (0x0B) | Phone Mute (0x38) | Mute |
 | `03 00 00 00 00` | — | — | Release (knap sluppet) |
 
-### Trin 5d: Driver-konflikt — usbhid vs. usbfs
+### Trin 6d: Driver-konflikt — usbhid vs. usbfs
 
 Her er den største fælde. Når `usbhid-dump` kører, claimer den USB-interfacet via
 libusb (usbfs-driveren). Det fungerer fint — men det betyder at:
@@ -277,7 +569,7 @@ cat /sys/bus/usb/devices/3-1.1/3-1.1:1.0/uevent | grep DRIVER
 # DRIVER=usbhid
 ```
 
-### Trin 5e: Python daemon — easycall_full.py
+### Trin 6e: Python daemon — easycall_full.py
 
 Scriptet kører `usbhid-dump` som en subprocess og parser output linje for linje.
 Ved hvert knaptryk:
@@ -293,7 +585,7 @@ Samtidig kører en **AMI-klient** i en baggrundstråd der:
 - Starter ringetone-afspilning ved indgående opkald (`Newchannel` event med `Ring`/`Ringing` state)
 - Stopper ringetone når opkald besvares (`Up` state) eller afsluttes (`Hangup` event)
 
-### Trin 5f: Installer daemon
+### Trin 6f: Installer daemon
 
 ```bash
 sudo mkdir -p /opt/easycall
@@ -312,7 +604,7 @@ journalctl -u easycall -f
 # Eller: tail -f /var/log/easycall.log
 ```
 
-### Trin 5g: Konfiguration
+### Trin 6g: Konfiguration
 
 Rediger toppen af `easycall_full.py`:
 
@@ -326,7 +618,7 @@ AMI_SECRET     = "din-secret"    # manager.conf secret
 MY_EXTENSION   = "1007"          # Den PJSIP-extension baresip bruger
 ```
 
-### Trin 5h: Verificer det virker
+### Trin 6h: Verificer det virker
 
 ```bash
 # 1. Check at servicen kører

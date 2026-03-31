@@ -58,7 +58,10 @@ Systemet gør speakerphonen til en komplet SIP-telefon der:
 | `config/asound.conf` | ALSA default device config |
 | `config/console.conf` | Asterisk chan_console config |
 | `config/90-easycall.rules` | udev-regel for stabil ALSA card-nummer |
-| `config/easycall.service` | systemd service unit |
+| `config/easycall.service` | systemd service unit for easycall daemon |
+| `config/baresip.service` | systemd service unit for baresip |
+| `config/baresip/accounts` | baresip SIP-konto (template) |
+| `config/baresip/config` | baresip hovedkonfiguration |
 
 ## Hurtig-installation
 
