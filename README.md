@@ -1,36 +1,36 @@
-# EasyCall — Da en glemt Logitech-speakerphone blev til en rigtig telefon
+# EasyCall — Da jeg fik en gammel Logitech-speakerphone til at ringe
 
-## En speakerphone uden software
+## Det startede med en skuffe
 
-Logitech EasyCall Speakerphone var engang en Skype-tilbehørsenhed. Den blev solgt
-omkring 2008-2012 som en trådløs konference-speakerphone med touch-knapper til at
-besvare og afvise opkald. Så stoppede Logitech produktionen, Skype blev købt af
-Microsoft, og EasyCall endte i skuffer og på loppemarker.
+Jeg fandt en Logitech EasyCall Speakerphone i en skuffe. Den er fra omkring 2008 —
+dengang Skype var stort og Logitech lavede tilbehør til det. En trådløs
+konference-speakerphone med touch-knapper: Answer, Hangup, Volume, Mute.
+Flot design, god lyd, og helt ubrugelig i 2026 fordi ingen software understøtter den.
 
-Men hardwaren er faktisk rigtig god. En full-duplex højttaler med mikrofon, trådløse
-call-knapper via en USB RF-receiver, og det hele virker driverless på Linux som
-standard USB Audio + USB HID. Der er bare ét problem: ingen software bruger den
-længere.
+Jeg har en Raspberry Pi 5 der kører Asterisk PBX til hele husets telefoni.
+Alle telefoner herhjemme er SIP-softphones — 1001 er stuen, 1002 er Alexander,
+1003 er Line, 1004 er mig. Og så tænkte jeg: kan den gamle speakerphone ikke
+bare blive en bordtelefon?
 
-Det projekt løser det.
+Det kunne den. Men det tog en aften og en del banden.
 
-## Hvad den kan nu
+## Hvad jeg endte med
 
-En Raspberry Pi 5 med Asterisk PBX, en Python-daemon og en headless SIP-klient
-gør EasyCall til en komplet bordtelefon:
+Speakerphonen sidder nu på mit skrivebord, tilsluttet RPi'en via USB.
+Når nogen ringer til extension 1007, lyser den blå ring op og ringetonen
+spiller i højttaleren. Jeg trykker Answer-knappen, og samtalen kører —
+full duplex, fin lydkvalitet, ingen forsinkelse.
 
-**Tryk Answer** — speakerphonen besvarer det indgående opkald.
-**Tryk Hangup** — opkaldet afsluttes.
-**Volume op/ned** — justerer højttaleren i realtid.
+**Answer** — besvarer opkaldet.
+**Hangup** — lægger på.
+**Volume op/ned** — justerer højttaleren.
 **Mute** — slår mikrofonen fra.
 
-Når nogen ringer, starter en ringetone automatisk i højttaleren. Når opkaldet
-besvares, stopper ringetonen og lyden skifter til samtale. Det hele sker via
-fysiske knapper — ingen skærm, ingen app, ingen browser.
+Ingen skærm. Ingen app. Bare en speakerphone der virker som en telefon.
 
-## Hvordan det hænger sammen
+## Hvad der kører under motorhjelmen
 
-Systemet består af tre dele der samarbejder:
+Tre ting samarbejder:
 
 ```
 ┌─────────────────────────┐
@@ -52,80 +52,88 @@ Systemet består af tre dele der samarbejder:
 └─────────────────────────────────────────┘
 ```
 
-**baresip** er en letvægts SIP-klient der registrerer sig som extension 1007 på
-Asterisk. Den håndterer selve lyden — mikrofon og højttaler — direkte via ALSA.
-Ingen PulseAudio, ingen latency-lag.
+**baresip** er den egentlige SIP-telefon. Den registrerer sig som extension 1007
+på min Asterisk og håndterer mikrofon og højttaler direkte via ALSA. Headless,
+ingen GUI, bruger under 10 MB RAM. Det tog et stykke tid at få den konfigureret —
+den ville ikke registrere sig, så var der port-konflikt med Asterisk, og til sidst
+var der ingen lyd fordi `direct_media` stod til `yes`. De fejl er dokumenteret
+i [INSTALL.md](INSTALL.md) så du ikke laver dem.
 
-**easycall_full.py** er limen. En Python-daemon der gør to ting samtidig:
-den lytter på USB HID-data fra speakerphonens trådløse knapper, og den holder
-en live-forbindelse til Asterisk Manager Interface for at vide hvornår telefonen
-ringer. Når du trykker Answer, sender den kommandoen til baresip. Når du trykker
-Hangup, lægger den på via både baresip og AMI.
+**easycall_full.py** er min Python-daemon — limen der binder det hele sammen.
+Den gør to ting på én gang: lytter på USB HID-data fra speakerphonens knapper,
+og holder en live-forbindelse til Asterisk Manager Interface så den ved hvornår
+nogen ringer. Tryk Answer → den sender `accept` til baresip. Tryk Hangup → den
+lægger på via baresip og AMI. Indgående opkald → den starter ringetone-loop i
+højttaleren.
 
-**Asterisk** er PBX'en der router opkald. Den ved ikke at der sidder en
-speakerphone i den anden ende — den ser bare en SIP-endpoint der registrerer
-sig som 1007.
+**Asterisk** er min PBX. Den aner ikke at der sidder en genbrugs-speakerphone
+i den anden ende. Den ser bare en SIP-endpoint.
 
-## Den svære del: knapperne
+## Det svære: at finde knapperne
 
-Audio var nemt. Linux genkender EasyCall som et standard USB-lydkort fra dag ét.
-Knapperne var en anden historie.
+Lyden var nem. Linux genkender EasyCall som et standard USB-lydkort. Plug and play.
+Knapperne var en helt anden sag.
 
-RF-receiveren (046d:c51c) sender USB HID-reports når du trykker på speakerphonens
-touch-panel. Men Linux mapper dem til keyboard/mouse-events der ikke giver mening
-for VoIP. Løsningen var at aflæse rå HID-data med `usbhid-dump` og reverse-engineere
-protokollen:
+Speakerphonen har en trådløs RF-receiver (046d:c51c) der sender HID-reports
+over USB. Linux ser den som keyboard + mouse, men knaptrykkene mapper til ingenting
+brugbart. Jeg måtte reverse-engineere protokollen.
 
-| HID-data | Knap |
-|----------|------|
-| `03 31 10 00 00` | Answer (Telephony: Flash Hook) |
-| `03 32 10 00 00` | Hangup (Telephony: Drop) |
-| `03 E9 00 00 00` | Volume Up (Consumer: Vol+) |
-| `03 EA 00 00 00` | Volume Down (Consumer: Vol-) |
-| `03 38 10 00 00` | Mute (Telephony: Phone Mute) |
+Jeg kørte `sudo usbhid-dump -m 046d:c51c -e stream` og trykkede på alle knapperne
+mens jeg noterede hex-output. Det viste sig at være pænt simpelt:
 
-Fem bytes per knaptryk. Report ID, Usage ID, Usage Page flag, og to null-bytes.
-Simpelt nok — når man ved hvad man kigger efter.
+| Hvad jeg trykkede | Hvad USB'en sendte |
+|-------------------|--------------------|
+| Answer | `03 31 10 00 00` |
+| Hangup | `03 32 10 00 00` |
+| Volume Up | `03 E9 00 00 00` |
+| Volume Down | `03 EA 00 00 00` |
+| Mute | `03 38 10 00 00` |
+| (slap knappen) | `03 00 00 00 00` |
 
-Den rigtige fælde var driver-konflikten. `usbhid-dump` bruger libusb og claimer
-USB-interfacet eksklusivt. Hvis processen crasher uden at release, sidder interfacet
-låst i kernel-driverens `usbfs` og hverken en ny `usbhid-dump` eller kernel HID-driveren
-kan tilgå det. Fix: dræb zombie-processen, force-unbind USB-enheden, rebind. Det
-tog et par timer at finde ud af.
+Fem bytes. Report ID, Usage ID, en flag-byte der fortæller om det er Telephony
+eller Consumer usage page, og to null-bytes. Elegant, faktisk.
 
-## Hardware
+Men så løb jeg ind i den rigtige fælde: `usbhid-dump` claimer USB-interfacet
+eksklusivt via libusb. Hvis processen dør uden at rydde op — og det gør den,
+f.eks. ved systemd restart — sidder interfacet **låst**. Kernel HID-driveren
+kan ikke binde, en ny `usbhid-dump` kan ikke claime, og `fuser` viser en
+zombie-proces der holder fat.
 
-| Enhed | USB ID | Rolle |
-|-------|--------|-------|
-| EasyCall Speakerphone | `046d:0a06` | Mikrofon + højttaler (USB Audio Class) |
-| VoIP USB Dual RF Receiver | `046d:c51c` | Trådløs modtager for call-knapper (USB HID) |
+Løsningen var at dræbe processen, force-unbind USB-enheden fra `usbfs` driveren,
+og lade kernel re-enumerate. Tre kommandoer, men det tog mig et par timer at
+finde ud af hvad der var galt. Alt det er dokumenteret i installationsguiden nu.
 
-Speakerphonen understøtter 16/24-bit audio, mono capture og stereo playback,
-med sample rates fra 6.4 til 48 kHz. Mixeren har volume, bass, treble, AGC
-og bass boost. Mere end nok til VoIP.
+## Hardwaren
 
-## Filer i dette repo
+| Enhed | USB ID | Hvad den gør |
+|-------|--------|-------------|
+| EasyCall Speakerphone | `046d:0a06` | Mikrofon + højttaler |
+| VoIP USB Dual RF Receiver | `046d:c51c` | Trådløs modtager for knapperne |
+
+Speakerphonen kører 16/24-bit, op til 48 kHz, med en mixer der har volume,
+bass, treble, AGC og bass boost. Overraskende god lydkvalitet for en enhed
+der er næsten 20 år gammel.
+
+## Repo-oversigt
 
 | Fil | Hvad den gør |
 |-----|-------------|
-| `easycall_full.py` | Hoved-daemon: lytter på HID-knapper, styrer baresip, tracker opkald via AMI |
-| `config/baresip/config` | baresip konfiguration — ALSA device, codecs, ctrl_tcp |
+| `easycall_full.py` | Hoved-daemon: HID-knapper, AMI-tracking, baresip-styring, ringetone |
+| `config/baresip/config` | baresip config — ALSA, codecs, ctrl_tcp port |
 | `config/baresip/accounts` | SIP-konto template |
 | `config/baresip.service` | systemd unit for baresip |
 | `config/easycall.service` | systemd unit for knap-daemon |
 | `config/asound.conf` | ALSA — sætter EasyCall som default lydkort |
-| `config/console.conf` | Asterisk chan_console konfiguration |
-| `config/90-easycall.rules` | udev-regel for stabilt ALSA card-nummer |
+| `config/console.conf` | Asterisk chan_console config |
+| `config/90-easycall.rules` | udev-regel så card-nummeret ikke skifter ved reboot |
 
-## Kom i gang
+## Vil du prøve det selv?
 
-Se [INSTALL.md](INSTALL.md) for en trin-for-trin guide — fra `apt install` til
-fungerende bordtelefon. Inkluderer alle de fejl vi lavede undervejs, så du slipper.
+[INSTALL.md](INSTALL.md) har hele guiden, trin for trin. Inklusiv alle de fejl
+jeg lavede så du kan springe dem over.
 
-## Hacks og mods
-
-Se [MODS.md](MODS.md) for ideer: knap-remapping, long-press detection, LED hardware-hack,
-DTMF via knapper, audio-profiler, multiroom og walkie-talkie mode.
+[MODS.md](MODS.md) har ideer til at tage det videre: knap-remapping, long-press,
+hardware LED-hack, DTMF, audio-profiler og walkie-talkie mode.
 
 ## Licens
 
