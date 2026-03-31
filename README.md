@@ -1,7 +1,7 @@
 # EasyCall - Logitech Speakerphone til Asterisk PBX
 
 **Logitech EasyCall Speakerphone (046d:0a06)** konfigureret som hardware-telefon
-på en Raspberry Pi 5 med Asterisk PBX, baresip SIP-klient og Home Assistant voice satellite.
+på en Raspberry Pi 5 med Asterisk PBX og baresip SIP-klient.
 
 ## Hvad er det?
 
@@ -14,7 +14,6 @@ Systemet gør speakerphonen til en komplet SIP-telefon der:
 - Besvarer/afslutter opkald med de fysiske knapper
 - Styrer volume og mute direkte på hardwaren
 - Tracker opkaldsstatus via Asterisk Manager Interface (AMI)
-- Fungerer som Wyoming voice satellite for Home Assistant
 
 ## Hardware
 
@@ -48,11 +47,6 @@ Systemet gør speakerphonen til en komplet SIP-telefon der:
 │  │  Asterisk PBX (PJSIP)             │  │
 │  │  AMI: localhost:5038               │  │
 │  └────────────────────────────────────┘  │
-│                                         │
-│  ┌────────────────────────────────────┐  │
-│  │  Wyoming Satellite (Docker)        │  │
-│  │  → Home Assistant Voice Assistant  │  │
-│  └────────────────────────────────────┘  │
 └─────────────────────────────────────────┘
 ```
 
@@ -61,8 +55,6 @@ Systemet gør speakerphonen til en komplet SIP-telefon der:
 | Fil | Beskrivelse |
 |-----|-------------|
 | `easycall_full.py` | Hoved-daemon: HID-listener, AMI-klient, baresip-styring |
-| `ha_trigger.py` | Home Assistant assist satellite trigger |
-| `docker-compose.yml` | Wyoming satellite container |
 | `config/asound.conf` | ALSA default device config |
 | `config/console.conf` | Asterisk chan_console config |
 | `config/90-easycall.rules` | udev-regel for stabil ALSA card-nummer |

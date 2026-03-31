@@ -198,20 +198,6 @@ AMI_SECRET     = "din-ami-secret"
 MY_EXTENSION   = "1007"          # Den PJSIP-extension baresip bruger
 ```
 
-## Trin 6 (valgfrit): Wyoming Voice Satellite
-
-Brug EasyCall som Home Assistant voice assistant:
-
-```bash
-cp docker-compose.yml /opt/easycall/
-cd /opt/easycall
-docker compose up -d
-```
-
-Tilføj derefter satellite i Home Assistant under **Settings → Devices → Add Integration → Wyoming Protocol**.
-
-URI: `tcp://192.168.1.2:10700`
-
 ## Fejlfinding
 
 ### chan_console ser ikke enheden

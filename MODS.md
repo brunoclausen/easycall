@@ -81,7 +81,7 @@ ACTIONS["ANSWER"] = do_intercom
 | Hangup | Læg på | Aktiver DND (Do Not Disturb) |
 | Mute | Mute mic | Toggle speaker + mic (fuld mute) |
 | Vol+ (langt tryk) | Volume op | Skift til næste audio-profil |
-| Vol- (langt tryk) | Volume ned | Start Home Assistant voice command |
+| Vol- (langt tryk) | Volume ned | Ring fast nummer / speed dial |
 
 ### Implementer langt-tryk
 
@@ -113,8 +113,11 @@ def handle_long_press(action):
         # Skift audio-profil
         pass
     elif action == "VOL_DOWN":
-        # Start HA voice command
-        subprocess.run(["python3", "/opt/easycall/ha_trigger.py"])
+        # Speed dial
+        subprocess.run([
+            "sudo", "/usr/sbin/asterisk", "-rx",
+            "channel originate Console/easycall extension 1001@from-internal"
+        ])
 
 def handle_short_press(action):
     fn = ACTIONS.get(action)
