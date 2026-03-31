@@ -137,7 +137,7 @@ hardware LED-hack, DTMF, audio-profiler og walkie-talkie mode.
 
 ## English version
 
-Looking for the English version? See [easycall-en](https://github.com/zerored94/easycall-en).
+Looking for the English version? See [easycall-en](https://github.com/brunoclausen/easycall-en).
 
 ## Licens
 
